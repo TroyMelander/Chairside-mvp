@@ -13,13 +13,17 @@ from prompts import ConsultationResult, SYSTEM_PROMPT
 load_dotenv()
 
 ANALYSIS_MODEL = "gemini-3.5-flash-lite"
-IMAGE_MODEL = "gemini-2.5-flash-image"
+MAX_AUTO_PREVIEWS = 3  # Set to 1 for lowest latency/cost; remaining looks get an on-demand button
+
+_CACHED_IMAGE_MODELS: list[str] | None = None
 
 
 @dataclass
 class ConsultationOutput:
     result: ConsultationResult
     preview_images: list[Image.Image | None]
+    preview_errors: list[str | None]
+    image_model_used: str | None = None
 
 
 def _get_client() -> genai.Client:
@@ -27,6 +31,25 @@ def _get_client() -> genai.Client:
     if not api_key:
         raise ValueError("GEMINI_API_KEY not found. Check your .env file or Streamlit Secrets.")
     return genai.Client(api_key=api_key)
+
+
+def _get_image_models(client: genai.Client) -> list[str]:
+    """Discover Gemini image-editing models enabled on this API key (newest Flash first)."""
+    global _CACHED_IMAGE_MODELS
+    if _CACHED_IMAGE_MODELS is not None:
+        return _CACHED_IMAGE_MODELS
+
+    candidates: list[str] = []
+    for m in client.models.list():
+        name = (m.name or "").replace("models/", "")
+        lower = name.lower()
+        if "gemini" in lower and "image" in lower:
+            candidates.append(name)
+
+    flash_models = sorted([c for c in candidates if "flash" in c.lower()], reverse=True)
+    other_models = sorted([c for c in candidates if "flash" not in c.lower()], reverse=True)
+    _CACHED_IMAGE_MODELS = flash_models + other_models
+    return _CACHED_IMAGE_MODELS
 
 
 def _prepare_jpeg_bytes(image: Image.Image, max_size: int = 1024) -> bytes:
@@ -76,57 +99,89 @@ def analyze_photos(
 
 async def _generate_single_preview(
     client: genai.Client,
+    model_names: list[str],
     front_bytes: bytes,
     edit_prompt: str,
-) -> Image.Image | None:
-    """Generate one virtual hair try-on image preserving face and lighting."""
+) -> tuple[Image.Image | None, str | None, str | None]:
+    """Generate one virtual hair try-on image, falling back across available models on 404."""
+    if not model_names:
+        return None, "No Gemini image-editing model is enabled on this API key.", None
+
     strict_prompt = (
         "Edit ONLY the hair on the person in this photo. "
         "Keep their exact face, skin tone, facial expression, ears, clothing, "
-        "head angle, lighting, and background completely unchanged.\n\n"
+        "head angle, lighting, and background completely unchanged. "
+        "Output a realistic photo.\n\n"
         f"Target hairstyle: {edit_prompt}"
     )
 
-    response = await client.aio.models.generate_content(
-        model=IMAGE_MODEL,
-        contents=[
-            strict_prompt,
-            types.Part.from_bytes(data=front_bytes, mime_type="image/jpeg"),
-        ],
-        config=types.GenerateContentConfig(
-            response_modalities=["IMAGE"],
-        ),
-    )
+    last_error = "No image returned by the model."
+    for model_name in model_names:
+        try:
+            response = await client.aio.models.generate_content(
+                model=model_name,
+                contents=[
+                    strict_prompt,
+                    types.Part.from_bytes(data=front_bytes, mime_type="image/jpeg"),
+                ],
+                config=types.GenerateContentConfig(
+                    response_modalities=["TEXT", "IMAGE"],
+                ),
+            )
 
-    if not response.candidates:
-        return None
+            if response.candidates and response.candidates[0].content:
+                for part in response.candidates[0].content.parts:
+                    if part.inline_data and part.inline_data.data:
+                        return Image.open(io.BytesIO(part.inline_data.data)), None, model_name
+            last_error = f"{model_name} returned text only (no image)."
+        except Exception as e:
+            last_error = f"{model_name}: {e}"
+            # Only fall back to another model if this one is 404 / not found
+            if "404" not in str(e) and "NOT_FOUND" not in str(e):
+                break
 
-    for part in response.candidates[0].content.parts:
-        if part.inline_data and part.inline_data.data:
-            return Image.open(io.BytesIO(part.inline_data.data))
-    return None
+    return None, last_error, None
 
 
 async def _generate_all_previews(
     client: genai.Client,
+    model_names: list[str],
     front_bytes: bytes,
     prompts: list[str],
-) -> list[Image.Image | None]:
-    """Run all 3 virtual try-on edits concurrently."""
+) -> tuple[list[Image.Image | None], list[str | None], str | None]:
+    """Run up to MAX_AUTO_PREVIEWS virtual try-on edits concurrently."""
+    count = min(MAX_AUTO_PREVIEWS, len(prompts))
     tasks = [
-        _generate_single_preview(client, front_bytes, prompt)
-        for prompt in prompts
+        _generate_single_preview(client, model_names, front_bytes, prompts[i])
+        for i in range(count)
     ]
-    results = await asyncio.gather(*tasks, return_exceptions=True)
+    results = await asyncio.gather(*tasks)
 
-    previews: list[Image.Image | None] = []
-    for item in results:
-        if isinstance(item, Image.Image):
-            previews.append(item)
-        else:
-            print("Image generation error:", item)
-            previews.append(None)
-    return previews
+    previews: list[Image.Image | None] = [None] * len(prompts)
+    errors: list[str | None] = [None] * len(prompts)
+    model_used: str | None = None
+
+    for i, (img, err, used) in enumerate(results):
+        previews[i] = img
+        errors[i] = err
+        if used:
+            model_used = used
+
+    return previews, errors, model_used
+
+
+def generate_single_look(
+    front_image: Image.Image,
+    edit_prompt: str,
+) -> tuple[Image.Image | None, str | None]:
+    """On-demand generator for a single tab if it wasn't auto-generated or failed."""
+    client = _get_client()
+    model_names = _get_image_models(client)
+    front_bytes = _prepare_jpeg_bytes(front_image)
+    img, err, _ = asyncio.run(
+        _generate_single_preview(client, model_names, front_bytes, edit_prompt)
+    )
+    return img, err
 
 
 def run_consultation(
@@ -148,7 +203,15 @@ def run_consultation(
         length_pref=length_pref,
     )
 
+    model_names = _get_image_models(client)
     edit_prompts = [rec.image_edit_prompt for rec in result.recommendations]
-    previews = asyncio.run(_generate_all_previews(client, front_bytes, edit_prompts))
+    previews, errors, model_used = asyncio.run(
+        _generate_all_previews(client, model_names, front_bytes, edit_prompts)
+    )
 
-    return ConsultationOutput(result=result, preview_images=previews)
+    return ConsultationOutput(
+        result=result,
+        preview_images=previews,
+        preview_errors=errors,
+        image_model_used=model_used,
+    )
