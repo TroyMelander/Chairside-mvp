@@ -1,7 +1,7 @@
 import streamlit as st
 from PIL import Image
 
-from gemini_client import run_consultation
+from gemini_client import generate_single_look, run_consultation
 
 st.set_page_config(
     page_title="Chairside AI",
@@ -45,6 +45,7 @@ defaults = {
     "step": 1,
     "vibe": "Trending",
     "length_pref": "Keep Length",
+    "front_image": None,
     "output": None,
 }
 for key, val in defaults.items():
@@ -63,6 +64,7 @@ st.markdown(
 
 def reset_flow() -> None:
     st.session_state.step = 1
+    st.session_state.front_image = None
     st.session_state.output = None
 
 
@@ -84,7 +86,11 @@ if st.session_state.step == 1:
     )
 
     st.write("")
-    if st.button("Next: Snap 2 Quick Photos →", type="primary", disabled=not (vibe and length_pref)):
+    if st.button(
+        "Next: Snap 2 Quick Photos →",
+        type="primary",
+        disabled=not (vibe and length_pref),
+    ):
         st.session_state.vibe = vibe
         st.session_state.length_pref = length_pref
         st.session_state.step = 2
@@ -128,8 +134,9 @@ elif st.session_state.step == 2:
         front_img = Image.open(front_file)
         side_img = Image.open(side_file)
 
-        with st.spinner("Analyzing face shape & generating 3 tailored looks..."):
+        with st.spinner("Analyzing face shape & generating tailored looks..."):
             try:
+                st.session_state.front_image = front_img
                 st.session_state.output = run_consultation(
                     front_image=front_img,
                     side_image=side_img,
@@ -166,12 +173,24 @@ elif st.session_state.step == 3:
         rec = recs[i]
         card = rec.stylist_card
         img = previews[i] if i < len(previews) else None
+        err = output.preview_errors[i] if i < len(output.preview_errors) else None
 
         with tab:
             if img is not None:
                 st.image(img, use_container_width=True)
             else:
-                st.info("Preview image didn't render for this option—stylist specs are ready below.")
+                if err:
+                    st.warning(f"Preview unavailable: {err}")
+                if st.session_state.front_image is not None:
+                    if st.button(f"✨ Generate Preview for Look {i + 1}", key=f"gen_{i}"):
+                        with st.spinner("Generating hair preview..."):
+                            new_img, new_err = generate_single_look(
+                                st.session_state.front_image,
+                                rec.image_edit_prompt,
+                            )
+                            output.preview_images[i] = new_img
+                            output.preview_errors[i] = new_err
+                            st.rerun()
 
             st.markdown(f"#### {rec.style_name}")
             st.caption(f"Maintenance: **{rec.maintenance_level}**")
