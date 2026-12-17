@@ -12,7 +12,7 @@ from prompts import ConsultationResult, SYSTEM_PROMPT
 
 load_dotenv()
 
-ANALYSIS_MODEL = "gemini-2.5-flash"
+ANALYSIS_MODEL = "gemini-3.5-flash-lite"
 IMAGE_MODEL = "gemini-2.5-flash-image"
 
 
@@ -25,7 +25,7 @@ class ConsultationOutput:
 def _get_client() -> genai.Client:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
-        raise ValueError("GEMINI_API_KEY not found. Check your .env file.")
+        raise ValueError("GEMINI_API_KEY not found. Check your .env file or Streamlit Secrets.")
     return genai.Client(api_key=api_key)
 
 
@@ -124,6 +124,7 @@ async def _generate_all_previews(
         if isinstance(item, Image.Image):
             previews.append(item)
         else:
+            print("Image generation error:", item)
             previews.append(None)
     return previews
 
