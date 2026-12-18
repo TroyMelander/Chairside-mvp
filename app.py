@@ -6,6 +6,7 @@ import streamlit as st
 from dotenv import load_dotenv
 from PIL import Image
 from twilio.rest import Client
+from PIL import Image, ImageOps
 
 from gemini_client import generate_single_look, run_consultation
 
