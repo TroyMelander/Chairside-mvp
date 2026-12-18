@@ -1,7 +1,15 @@
+import io
+import os
+import re
+
 import streamlit as st
+from dotenv import load_dotenv
 from PIL import Image
+from twilio.rest import Client
 
 from gemini_client import generate_single_look, run_consultation
+
+load_dotenv()
 
 st.set_page_config(
     page_title="Chairside AI",
@@ -20,7 +28,8 @@ st.markdown(
         padding-top: 1.5rem;
         padding-bottom: 3rem;
     }
-    div.stButton > button {
+    div.stButton > button,
+    div.stDownloadButton > button {
         width: 100%;
         border-radius: 12px;
         padding: 0.75rem 1rem;
@@ -66,6 +75,51 @@ def reset_flow() -> None:
     st.session_state.step = 1
     st.session_state.front_image = None
     st.session_state.output = None
+
+
+def _image_to_jpeg_bytes(img: Image.Image) -> bytes:
+    """Convert PIL image to JPEG bytes for 1-tap mobile download."""
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=92)
+    return buf.getvalue()
+
+
+def send_look_sms(raw_phone: str, salon: str, rec) -> None:
+    """Send the selected Stylist Technical Card via Twilio SMS."""
+    digits = re.sub(r"\D", "", raw_phone)
+    if len(digits) == 10:
+        to_number = f"+1{digits}"
+    elif len(digits) == 11 and digits.startswith("1"):
+        to_number = f"+{digits}"
+    else:
+        raise ValueError("Enter a valid 10-digit US mobile number.")
+
+    sid = os.getenv("TWILIO_ACCOUNT_SID")
+    token = os.getenv("TWILIO_AUTH_TOKEN")
+    from_number = os.getenv("TWILIO_FROM_NUMBER")
+    if not all([sid, token, from_number]):
+        raise ValueError("Twilio credentials missing in .env or Streamlit Secrets.")
+
+    card = rec.stylist_card
+    addon_line = (
+        f"\n- Optional Upgrade: {card.optional_addon}"
+        if card.optional_addon and card.optional_addon.lower() != "none"
+        else ""
+    )
+
+    body = (
+        f"{salon} · Your Style Preview\n"
+        f"Look: {rec.style_name} ({rec.maintenance_level} maint.)\n\n"
+        f"Show Your Stylist:\n"
+        f"- Sides & Back: {card.sides_and_back}\n"
+        f"- Top & Crown: {card.top_and_crown}\n"
+        f"- Front & Neck: {card.fringe_and_perimeter}\n"
+        f"- Finish: {card.styling_finish}"
+        f"{addon_line}"
+    )
+
+    client = Client(sid, token)
+    client.messages.create(body=body, from_=from_number, to=to_number)
 
 
 # ------------------------------------------------------------------
@@ -178,6 +232,14 @@ elif st.session_state.step == 3:
         with tab:
             if img is not None:
                 st.image(img, use_container_width=True)
+                safe_name = re.sub(r"[^a-z0-9]+", "_", rec.style_name.lower()).strip("_")
+                st.download_button(
+                    label="💾 Save Preview Photo",
+                    data=_image_to_jpeg_bytes(img),
+                    file_name=f"{safe_name or f'look_{i + 1}'}.jpg",
+                    mime="image/jpeg",
+                    key=f"download_{i}",
+                )
             else:
                 if err:
                     st.warning(f"Preview unavailable: {err}")
@@ -213,8 +275,11 @@ elif st.session_state.step == 3:
                 )
                 if st.button("Send My Look", key=f"send_{i}", type="primary"):
                     if phone.strip():
-                        # Placeholder until Twilio SMS is wired up
-                        st.success(f"Ready! '{rec.style_name}' queued for {phone}.")
+                        try:
+                            send_look_sms(phone, salon_name, rec)
+                            st.success(f"Sent! Check your texts for '{rec.style_name}'.")
+                        except Exception as e:
+                            st.error(f"Couldn't send text: {e}")
                     else:
                         st.warning("Enter your mobile number first.")
 
