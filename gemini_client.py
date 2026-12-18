@@ -13,7 +13,7 @@ from prompts import ConsultationResult, SYSTEM_PROMPT
 load_dotenv()
 
 ANALYSIS_MODEL = "gemini-3.5-flash-lite"
-MAX_AUTO_PREVIEWS = 3  # Set to 1 for lowest latency/cost; remaining looks get an on-demand button
+MAX_AUTO_PREVIEWS = 1  # Set to 1 for lowest latency/cost; remaining looks get an on-demand button
 
 _CACHED_IMAGE_MODELS: list[str] | None = None
 
