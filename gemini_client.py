@@ -13,7 +13,7 @@ from prompts import ConsultationResult, SYSTEM_PROMPT
 load_dotenv()
 
 ANALYSIS_MODEL = "gemini-3.5-flash-lite"
-MAX_AUTO_PREVIEWS = 1  # Set to 1 for lowest latency/cost; remaining looks get an on-demand button
+MAX_AUTO_PREVIEWS = 3  # Set to 1 for lowest latency/cost; remaining looks get an on-demand button
 
 _CACHED_IMAGE_MODELS: list[str] | None = None
 
@@ -74,7 +74,7 @@ def analyze_photos(
         f"- Vibe: {vibe}\n"
         f"- Length preference: {length_pref}\n\n"
         f"Image 1 is the front view. Image 2 is the side view. "
-        f"Return exactly 3 realistic, chair-ready recommendations."
+        f"Return exactly 3 distinct, realistic, chair-ready recommendations."
     )
 
     response = client.models.generate_content(
@@ -103,15 +103,23 @@ async def _generate_single_preview(
     front_bytes: bytes,
     edit_prompt: str,
 ) -> tuple[Image.Image | None, str | None, str | None]:
-    """Generate one virtual hair try-on image, falling back across available models on 404."""
+    """Generate one virtual hair try-on image with flattering portrait lighting and soft bokeh."""
     if not model_names:
         return None, "No Gemini image-editing model is enabled on this API key.", None
 
     strict_prompt = (
-        "Edit ONLY the hair on the person in this photo. "
-        "Keep their exact face, skin tone, facial expression, ears, clothing, "
-        "head angle, lighting, and background completely unchanged. "
-        "Output a realistic photo.\n\n"
+        "Edit the hairstyle on the person in this photo to match the target hairstyle below.\n\n"
+        "IDENTITY PRESERVATION:\n"
+        "- Keep their exact facial features, bone structure, skin tone, eye gaze, facial expression, "
+        "ears, neck, head angle, and clothing completely unchanged.\n\n"
+        "HAIR REALISM:\n"
+        "- Match their natural hair color and texture unless specified.\n"
+        "- Avoid harsh, blunt, ruler-straight horizontal bangs, bowl-cut edges, or heavy helmet-like hairlines. "
+        "Keep the hairline and any fringe feathered, point-cut, irregular, and naturally blended.\n\n"
+        "PORTRAIT POLISH:\n"
+        "- Balance the photo with soft, flattering, even natural daylight (neutralize harsh overhead glare or colored room lighting) "
+        "and apply a gentle portrait-mode background blur (shallow depth of field) while keeping the original background recognizable. "
+        "Output a crisp, realistic photograph.\n\n"
         f"Target hairstyle: {edit_prompt}"
     )
 
@@ -136,7 +144,6 @@ async def _generate_single_preview(
             last_error = f"{model_name} returned text only (no image)."
         except Exception as e:
             last_error = f"{model_name}: {e}"
-            # Only fall back to another model if this one is 404 / not found
             if "404" not in str(e) and "NOT_FOUND" not in str(e):
                 break
 
