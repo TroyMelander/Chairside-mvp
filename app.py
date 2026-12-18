@@ -28,6 +28,15 @@ st.markdown(
         max-width: 480px;
         padding-top: 1.5rem;
         padding-bottom: 3rem;
+        .camera-tip {
+        background-color: #f6f5f2;
+        border: 1px solid #e5e2dc;
+        color: #333333;
+        padding: 0.6rem 0.85rem;
+        border-radius: 10px;
+        font-size: 0.85rem;
+        margin-bottom: 1rem;
+}
     }
     div.stButton > button,
     div.stDownloadButton > button {
